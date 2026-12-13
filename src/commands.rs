@@ -20,8 +20,10 @@ use crate::{output, Failure, Globals};
 
 /// The flags every command has. A field of the API's with one of these
 /// names is given as `--field-<name>`.
-pub const OWN_FLAGS: &[&str] =
-    &["api-url", "profile", "json", "dry-run", "debug", "yes", "refresh", "input", "upload", "out", "help", "version"];
+pub const OWN_FLAGS: &[&str] = &[
+    "api-url", "profile", "json", "table", "dry-run", "debug", "yes", "refresh", "input", "upload", "out", "help",
+    "version",
+];
 
 /// `regionId` and `region_id` are both `region-id`.
 pub fn kebab(name: &str) -> String {
@@ -658,7 +660,7 @@ pub fn send(settings: &Settings, api: &Api, request: &Request, out: Option<&str>
         let bytes = response.bytes().context("the answer could not be read")?;
         let answer: Json = serde_json::from_slice(&bytes).context("the API's answer is not JSON")?;
         let data = answer.get("data").cloned().unwrap_or(answer);
-        output::print(&data, globals.json || !std::io::stdout().is_terminal());
+        output::print(&data, globals.json || (!globals.table && !std::io::stdout().is_terminal()));
         return Ok(());
     }
     // Anything else is a file or a stream: passed on as it arrives, never held whole.

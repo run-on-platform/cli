@@ -81,7 +81,7 @@ A body's fields are flags (`regionId` is `--region-id`): `--flag` or `--flag=fal
 
 `platform api <METHOD> <PATH>` asks a route by its address. A script that must never change should use it: a route that is alone under its words (rule 2) takes a last word (rule 3) if the API later adds another beside it.
 
-An answer is laid out for reading on a terminal and is the API's JSON when piped or with `--json`. A command that deletes asks first on a terminal, and elsewhere needs `--yes`.
+An answer is laid out for reading on a terminal: names as words, sizes, times and lengths of time in the units a person reads, measurements over time as a line each, and an identifier always whole. Where a table is wider than the terminal, whole fields are left out and named beneath, rather than every cell cut short. It is the API's JSON when piped or with `--json`, which always has everything; `--table` lays it out when piped too. A command that deletes asks first on a terminal, and elsewhere needs `--yes`.
 
 ## `--dry-run`
 

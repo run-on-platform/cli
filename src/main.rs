@@ -56,6 +56,7 @@ impl std::error::Error for Failure {}
 
 pub struct Globals {
     pub json: bool,
+    pub table: bool,
     pub dry_run: bool,
     pub debug: bool,
     pub yes: bool,
@@ -80,6 +81,7 @@ fn own_commands() -> Command {
         .arg(global("api-url", "The dashboard's address, if not the platform's own [env: PLATFORM_API_URL]").value_name("URL"))
         .arg(global("profile", "Which saved sign-in to use [env: PLATFORM_PROFILE] [default: default]").value_name("NAME"))
         .arg(global("json", "Answer in JSON, as the API gave it (always so when the output is not a terminal)").action(ArgAction::SetTrue))
+        .arg(global("table", "Lay the answer out for reading even when the output is not a terminal").action(ArgAction::SetTrue).conflicts_with("json"))
         .arg(global("dry-run", "Say what would be sent and ask the API whether it would let it through, without doing it").action(ArgAction::SetTrue))
         .arg(global("debug", "Say each request made and how it was answered, on standard error. Never a token or a body").action(ArgAction::SetTrue))
         .arg(global("yes", "Do not ask before deleting").short('y').action(ArgAction::SetTrue))
@@ -304,6 +306,7 @@ fn run() -> Result<()> {
         }
         let globals = Globals {
             json: matches.get_flag("json"),
+            table: matches.get_flag("table"),
             dry_run: matches.get_flag("dry-run"),
             debug,
             yes: matches.get_flag("yes"),
