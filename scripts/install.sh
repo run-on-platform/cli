@@ -1,4 +1,8 @@
 #!/usr/bin/env sh
+# shellcheck disable=SC2016
+# (Several lines below print or write shell text to be read later, by a person
+# or a login shell, such as `export PATH="...:$PATH"`: the `$` in them is
+# deliberately not expanded here.)
 # Installer for the platform CLI on macOS and Linux.
 #
 # Usage:
