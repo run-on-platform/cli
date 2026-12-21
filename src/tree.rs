@@ -4,14 +4,14 @@
 //! route's command can be guessed before it is looked up:
 //!
 //! 1. The words of the command are the fixed parts of the path, in order:
-//!    `/apps/{app}/dns/zones` is `apps dns zones`.
+//!    `/apps/{appId}/dns/zones` is `apps dns zones`.
 //! 2. Where those words have one route and nothing beneath them, they are
-//!    the command: `POST /apps/{app}/restart` is `apps restart`.
+//!    the command: `POST /apps/{appId}/environments/{environment}/machine/restart` is `apps machine restart`.
 //! 3. Otherwise a last word says what is done: `get` (GET), `create` (POST),
 //!    `set` (PUT), `update` (PATCH), `delete` (DELETE).
 //! 4. The values in the path follow, in the path's order. Two routes that
 //!    come to the same command are told apart by how many values are given:
-//!    `sites get` lists the sites and `sites get <site>` is one of them.
+//!    `apps list` lists the apps and `apps get <appId>` is one of them.
 //!
 //! Every route always has a command: where two would still be the same, the
 //! later is named for the values it takes rather than left out.
@@ -43,7 +43,12 @@ struct Node {
 }
 
 fn words(path: &str) -> Vec<&str> {
-    path.split('/').filter(|part| !part.is_empty() && !part.starts_with('{')).collect()
+    let mut parts: Vec<_> = path.split('/').filter(|part| !part.is_empty() && !part.starts_with('{')).collect();
+    // Keep the environments collection, but avoid an extra word on every tool.
+    if path.starts_with("/apps/{appId}/environments/") && parts.len() > 2 {
+        parts.remove(1);
+    }
+    parts
 }
 
 fn verb(method: &str) -> &'static str {
@@ -65,7 +70,10 @@ fn group_of(name: &str, node: &Node, operations: &[Operation]) -> Group {
     let mut taken: Vec<String> = Vec::new();
     for (child_name, child) in &node.children {
         taken.push(child_name.clone());
-        if child.children.is_empty() && child.operations.len() == 1 {
+        if child.children.is_empty()
+            && child.operations.len() == 1
+            && operations[child.operations[0]].path != "/apps/{appId}/environments/staging"
+        {
             group.leaves.push(Leaf {
                 name: child_name.clone(),
                 aliases: Vec::new(),
@@ -78,7 +86,21 @@ fn group_of(name: &str, node: &Node, operations: &[Operation]) -> Group {
     let mut verbs: Vec<Leaf> = Vec::new();
     for &index in &node.operations {
         let operation = &operations[index];
-        let wanted = verb(&operation.method);
+        let wanted = match (operation.method.as_str(), operation.path.as_str()) {
+            ("PUT", "/apps/{appId}/environments/staging") => "create",
+            ("GET", path)
+                if path == "/apps"
+                    || path.starts_with("/apps/")
+                        && node.operations.iter().any(|&other| {
+                            let item = &operations[other];
+                            item.method == "GET"
+                                && item.path.strip_prefix(path).is_some_and(|rest| rest.starts_with("/{"))
+                        }) =>
+            {
+                "list"
+            }
+            _ => verb(&operation.method),
+        };
         // A part of the path may itself be called `get` or `list`; it keeps its name.
         let base = if taken.iter().any(|name| name == wanted) { format!("{wanted}-this") } else { wanted.to_owned() };
         if let Some(leaf) = verbs.iter_mut().find(|leaf| leaf.name == base) {
@@ -98,6 +120,7 @@ fn group_of(name: &str, node: &Node, operations: &[Operation]) -> Group {
         }
         verbs.push(Leaf { name: base, aliases: Vec::new(), operations: vec![index] });
     }
+    taken.extend(verbs.iter().map(|leaf| leaf.name.clone()));
     for leaf in &mut verbs {
         leaf.operations.sort_by_key(|&index| arity(operations, index));
         if leaf.name == "get" {
@@ -156,6 +179,7 @@ mod tests {
             tag: "T".to_owned(),
             summary: String::new(),
             description: String::new(),
+            permissions: Vec::new(),
             path_params: path
                 .split('/')
                 .filter_map(|part| part.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')))
@@ -187,27 +211,31 @@ mod tests {
     fn a_route_alone_under_its_words_is_the_command() {
         let all = commands(&[
             operation("GET", "/token"),
-            operation("POST", "/apps/{app}/restart"),
-            operation("GET", "/apps/{app}"),
-            operation("DELETE", "/apps/{app}"),
+            operation("POST", "/apps/{appId}/environments/{environment}/machine/restart"),
+            operation("GET", "/apps/{appId}"),
+            operation("DELETE", "/apps/{appId}"),
         ]);
         assert_eq!(found(&all, "token"), ["GET /token"]);
-        assert_eq!(found(&all, "apps restart"), ["POST /apps/{app}/restart"]);
-        assert_eq!(found(&all, "apps get"), ["GET /apps/{app}"]);
-        assert_eq!(found(&all, "apps delete"), ["DELETE /apps/{app}"]);
+        assert_eq!(
+            found(&all, "apps machine restart"),
+            ["POST /apps/{appId}/environments/{environment}/machine/restart"]
+        );
+        assert_eq!(found(&all, "apps get"), ["GET /apps/{appId}"]);
+        assert_eq!(found(&all, "apps delete"), ["DELETE /apps/{appId}"]);
     }
 
     #[test]
-    fn a_list_and_one_of_its_items_share_a_command_and_differ_by_values() {
+    fn app_collections_and_items_have_separate_commands() {
         let all = commands(&[
-            operation("GET", "/sites/{site}"),
-            operation("GET", "/sites"),
-            operation("POST", "/sites"),
-            operation("POST", "/sites/{site}/staging"),
+            operation("GET", "/apps/{appId}"),
+            operation("GET", "/apps"),
+            operation("POST", "/apps"),
+            operation("PUT", "/apps/{appId}/environments/staging"),
         ]);
-        assert_eq!(found(&all, "sites get"), ["GET /sites", "GET /sites/{site}"], "fewest values first");
-        assert_eq!(found(&all, "sites create"), ["POST /sites"]);
-        assert_eq!(found(&all, "sites staging"), ["POST /sites/{site}/staging"]);
+        assert_eq!(found(&all, "apps list"), ["GET /apps"]);
+        assert_eq!(found(&all, "apps get"), ["GET /apps/{appId}"]);
+        assert_eq!(found(&all, "apps create"), ["POST /apps"]);
+        assert_eq!(found(&all, "apps staging create"), ["PUT /apps/{appId}/environments/staging"]);
     }
 
     #[test]

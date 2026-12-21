@@ -263,7 +263,7 @@ fn sign_in(settings: &Settings, api: &Api) -> Vec<Check> {
             let organization = data.pointer("/organization/name").and_then(Value::as_str).unwrap_or("?");
             let slug = data.pointer("/organization/slug").and_then(Value::as_str).unwrap_or("?");
             let permissions = data.get("permissions").and_then(Value::as_array).map_or(0, Vec::len);
-            let reach = if data.get("allSites").and_then(Value::as_bool) == Some(true) { "every site".to_owned() } else { format!("{} chosen site(s)", data.get("siteIds").and_then(Value::as_array).map_or(0, Vec::len)) };
+            let reach = if data.get("allApps").and_then(Value::as_bool) == Some(true) { "every app".to_owned() } else { format!("{} chosen app(s)", data.get("appIds").and_then(Value::as_array).map_or(0, Vec::len)) };
             checks.push(ok("api", format!("accepted: {organization} ({slug}), {permissions} permissions, {reach}")));
             if permissions == 0 {
                 checks.push(warn("permissions", "this token can do nothing at the moment", "Its maker may have lost the access it was given. `platform token` shows what it holds."));

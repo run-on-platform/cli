@@ -57,6 +57,7 @@ pub struct Operation {
     pub tag: String,
     pub summary: String,
     pub description: String,
+    pub permissions: Vec<String>,
     pub path_params: Vec<String>,
     pub query: Vec<Field>,
     /// The body's fields, or `None` where the route declares no JSON body.
@@ -64,10 +65,21 @@ pub struct Operation {
 }
 
 impl Operation {
-    /// The permission a token needs, as the description states it.
-    pub fn permission(&self) -> Option<&str> {
-        let after = self.description.rsplit_once("Needs the permission `")?.1;
-        after.split_once('`').map(|(name, _)| name)
+    /// Environment names are required flags. Other path values remain positional.
+    pub fn needs_env(&self) -> bool {
+        self.path.starts_with("/apps/{appId}/environments/{environment}")
+    }
+
+    pub fn arguments(&self) -> String {
+        let mut args: String = self.path_params.iter().map(|name| format!(" <{name}>")).collect();
+        if self.needs_env() {
+            args.push_str(" --env <production|staging>");
+        }
+        args
+    }
+
+    pub fn permission(&self) -> Option<String> {
+        (!self.permissions.is_empty()).then(|| self.permissions.join(", "))
     }
 
     pub fn line(&self) -> String {
@@ -91,7 +103,7 @@ fn now() -> u64 {
 pub fn cache_path(settings: &Settings) -> PathBuf {
     let digest = Sha256::digest(settings.api_url.as_bytes());
     let name: String = digest.iter().take(8).map(|byte| format!("{byte:02x}")).collect();
-    settings.dir.join(format!("api-{name}.json"))
+    settings.dir.join(format!("api-apps-{name}.json"))
 }
 
 fn read_cache(settings: &Settings) -> Option<(u64, Value)> {
@@ -215,7 +227,7 @@ fn kind_of(schema: &Value) -> (Kind, bool, Vec<String>) {
     (kind, nullable, choices)
 }
 
-/// A body's fields. Where the body is one of several shapes (a site of each
+/// A body's fields. Where the body is one of several shapes (an app of each
 /// application is made with different fields), every shape's fields are
 /// offered, and a field is required only if every shape requires it: which
 /// shape was meant is the API's to check.
@@ -282,6 +294,7 @@ pub fn parse(document: &Value) -> Result<Vec<Operation>> {
             let path_params: Vec<String> = path
                 .split('/')
                 .filter_map(|part| part.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')))
+                .filter(|name| *name != "environment" || !path.starts_with("/apps/{appId}/environments/{environment}"))
                 .map(str::to_owned)
                 .collect();
             let query = operation
@@ -320,6 +333,13 @@ pub fn parse(document: &Value) -> Result<Vec<Operation>> {
                     .to_owned(),
                 summary: text(operation, "summary"),
                 description: text(operation, "description"),
+                permissions: operation
+                    .get("x-permissions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|value| value.as_str().map(str::to_owned))
+                    .collect(),
                 path_params,
                 query,
                 body,
@@ -339,15 +359,15 @@ mod tests {
 
     fn document() -> Value {
         json!({ "paths": {
-            "/sites": { "post": {
-                "tags": ["Sites"], "summary": "Create a site", "description": "Makes one.\n\nNeeds the permission `project.create`.", "parameters": [],
+            "/apps": { "post": {
+                "tags": ["Apps"], "summary": "Create an app", "x-permissions": ["project.create"], "description": "Makes one.\n\nNeeds the permission `project.create`.", "parameters": [],
                 "requestBody": { "content": { "application/json": { "schema": { "oneOf": [
-                    { "type": "object", "properties": { "application": { "type": "string", "const": "wordpress" }, "name": { "type": "string" }, "valkey": { "type": "boolean" } }, "required": ["application", "name"] },
-                    { "type": "object", "properties": { "application": { "type": "string", "const": "php" }, "name": { "type": "string" }, "repository": { "type": "string" } }, "required": ["application", "name", "repository"] }
+                    { "type": "object", "properties": { "type": { "type": "string", "const": "wordpress" }, "name": { "type": "string" }, "valkey": { "type": "boolean" } }, "required": ["type", "name"] },
+                    { "type": "object", "properties": { "type": { "type": "string", "const": "php" }, "name": { "type": "string" }, "repository": { "type": "string" } }, "required": ["type", "name", "repository"] }
                 ] } } } }
             } },
-            "/apps/{app}/backups/{backup}": { "get": { "tags": ["Backups"], "summary": "One backup", "description": "", "parameters": [
-                { "name": "backup", "in": "path" }, { "name": "app", "in": "path" }, { "name": "page", "in": "query", "schema": { "type": "string" }, "description": "Which page." }
+            "/apps/{appId}/environments/{environment}/backups/{backupId}": { "get": { "tags": ["Backups"], "summary": "One backup", "description": "", "parameters": [
+                { "name": "backupId", "in": "path" }, { "name": "appId", "in": "path" }, { "name": "page", "in": "query", "schema": { "type": "string" }, "description": "Which page." }
             ] } },
             "/things": { "put": { "tags": ["Things"], "summary": "Set", "description": "", "parameters": [], "requestBody": { "content": { "application/json": { "schema": {
                 "type": "object", "properties": {
@@ -362,12 +382,12 @@ mod tests {
     #[test]
     fn reads_every_shape_of_a_body_and_requires_only_what_all_of_them_do() {
         let operations = parse(&document()).unwrap();
-        let create = operations.iter().find(|operation| operation.path == "/sites").unwrap();
-        assert_eq!(create.permission(), Some("project.create"));
+        let create = operations.iter().find(|operation| operation.path == "/apps").unwrap();
+        assert_eq!(create.permission().as_deref(), Some("project.create"));
         let fields = create.body.as_ref().unwrap();
         let named = |name: &str| fields.iter().find(|field| field.name == name).unwrap();
-        assert_eq!(named("application").choices, ["wordpress", "php"]);
-        assert!(named("application").required && named("name").required);
+        assert_eq!(named("type").choices, ["wordpress", "php"]);
+        assert!(named("type").required && named("name").required);
         assert!(!named("repository").required, "one shape does not have it");
         assert_eq!(named("valkey").kind, Kind::Bool);
     }
@@ -376,7 +396,7 @@ mod tests {
     fn takes_path_values_in_the_paths_own_order() {
         let operations = parse(&document()).unwrap();
         let one = operations.iter().find(|operation| operation.method == "GET").unwrap();
-        assert_eq!(one.path_params, ["app", "backup"]);
+        assert_eq!(one.path_params, ["appId", "backupId"]);
         assert_eq!(one.query.len(), 1);
         assert!(one.body.is_none());
         assert_eq!(one.permission(), None);

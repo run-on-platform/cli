@@ -46,12 +46,15 @@ struct Dashboard {
 fn document(extra: bool) -> Value {
     let mut paths = json!({
         "/token": { "get": { "tags": ["Token"], "summary": "What this token is", "description": "Needs the permission `organization.read`.", "parameters": [] } },
-        "/sites": {
-            "get": { "tags": ["Sites"], "summary": "The sites", "description": "Needs the permission `environment.read`.", "parameters": [] },
-            "post": { "tags": ["Sites"], "summary": "Create a site", "description": "Needs the permission `project.create`.", "parameters": [], "requestBody": { "content": { "application/json": { "schema": {
+        "/apps": {
+            "get": { "tags": ["Apps"], "summary": "The apps", "description": "Needs the permission `environment.read`.", "parameters": [] },
+            "post": { "tags": ["Apps"], "summary": "Create an app", "x-permissions": ["project.create"], "description": "Needs the permission `project.create`.", "parameters": [], "requestBody": { "content": { "application/json": { "schema": {
                 "type": "object", "properties": { "name": { "type": "string" }, "valkey": { "type": "boolean" } }, "required": ["name"] } } } } }
         },
-        "/sites/{site}": { "delete": { "tags": ["Sites"], "summary": "Delete a site", "description": "", "parameters": [] }, "get": { "tags": ["Sites"], "summary": "One site", "description": "", "parameters": [] } },
+        "/apps/{appId}/environments/{environment}/backups": { "get": { "tags": ["Apps / Backups"], "summary": "List backups" }, "post": { "summary": "Take a backup" } },
+        "/apps/{appId}/environments/{environment}/backups/{backupId}": { "get": { "summary": "Get a backup" } },
+        "/apps/{appId}/environments/staging": { "put": { "summary": "Create staging" } },
+        "/apps/{appId}": { "delete": { "tags": ["Apps"], "summary": "Delete an app", "description": "", "parameters": [] }, "get": { "tags": ["Apps"], "summary": "One app", "description": "", "parameters": [] } },
         "/sandboxes/{sandbox}/files": { "get": { "tags": ["Sandboxes"], "summary": "Read a file", "description": "", "parameters": [{ "name": "path", "in": "query", "schema": { "type": "string" } }] } }
     });
     if extra {
@@ -193,12 +196,12 @@ fn handle(mut stream: TcpStream, base: &str, state: &Mutex<State>) {
                     .ok()
                     .and_then(|sent| sent.get("name").and_then(Value::as_str).map(str::to_owned));
                 return match (method.as_str(), route) {
-                    ("POST", "/sites") if named.as_deref() == Some("taken by the rules") => marked(
+                    ("POST", "/apps") if named.as_deref() == Some("taken by the rules") => marked(
                         &mut stream,
                         "403 Forbidden",
                         json!({ "error": { "code": "forbidden", "message": "This token does not have the permission this needs: project.create.", "requestId": "req_test" } }),
                     ),
-                    ("POST", "/sites") | ("DELETE", "/sites/shop") | ("PUT", "/sandboxes/sb_1/files") => {
+                    ("POST", "/apps") | ("DELETE", "/apps/shop") | ("PUT", "/sandboxes/sb_1/files") => {
                         marked(&mut stream, "200 OK", json!({ "dryRun": true, "data": null }))
                     }
                     _ => marked(
@@ -212,18 +215,24 @@ fn handle(mut stream: TcpStream, base: &str, state: &Mutex<State>) {
                 ("GET", "/token") => json_answer(
                     &mut stream,
                     "200 OK",
-                    json!({ "data": { "organization": { "slug": "acme", "name": "Acme" }, "permissions": ["environment.read", "organization.read"], "allSites": true, "siteIds": null, "address": "127.0.0.1" } }),
+                    json!({ "data": { "organization": { "slug": "acme", "name": "Acme" }, "permissions": ["environment.read", "organization.read"], "allApps": true, "appIds": null, "address": "127.0.0.1" } }),
                 ),
-                ("GET", "/sites") => {
+                ("GET", "/apps/shop/environments/staging/backups") => {
+                    json_answer(&mut stream, "200 OK", json!({ "data": { "backups": [] } }))
+                }
+                ("PUT", "/apps/shop/environments/staging") => {
+                    json_answer(&mut stream, "201 Created", json!({ "data": { "name": "staging" } }))
+                }
+                ("GET", "/apps") => {
                     json_answer(&mut stream, "200 OK", json!({ "data": [{ "slug": "shop", "name": "Shop" }] }))
                 }
-                ("POST", "/sites") => json_answer(
+                ("POST", "/apps") => json_answer(
                     &mut stream,
                     "201 Created",
                     json!({ "data": { "received": serde_json::from_str::<Value>(&body).unwrap() } }),
                 ),
-                ("DELETE", "/sites/shop") => json_answer(&mut stream, "200 OK", json!({ "data": null })),
-                ("GET", "/sites/missing") => json_answer(
+                ("DELETE", "/apps/shop") => json_answer(&mut stream, "200 OK", json!({ "data": null })),
+                ("GET", "/apps/missing") => json_answer(
                     &mut stream,
                     "404 Not Found",
                     json!({ "error": { "code": "not_found", "message": "Not found.", "requestId": "req_test" } }),
@@ -354,10 +363,10 @@ fn commands_come_from_the_api_and_a_route_added_later_is_a_command_at_once() {
     let (home, dashboard) = (Home::new("added"), dashboard());
     let (status, out, _) = run(platform(&home, &dashboard).args(["operations"]));
     assert_eq!(status, 0);
-    assert!(out.contains("platform sites get <site>") && out.contains("GET /sites/{site}"));
+    assert!(out.contains("platform apps get <appId>") && out.contains("GET /apps/{appId}"));
     assert!(!out.contains("widgets"));
     // The copy kept is used: nothing is asked for again.
-    run(platform(&home, &dashboard).args(["sites", "--help"]));
+    run(platform(&home, &dashboard).args(["apps", "--help"]));
     assert_eq!(dashboard.seen("GET", "/api/v1/openapi.json").len(), 1);
 
     // The API gains a route. The same program, with its hour-old copy, is asked for it.
@@ -377,7 +386,7 @@ fn commands_come_from_the_api_and_a_route_added_later_is_a_command_at_once() {
 fn a_dry_run_asks_the_api_whether_it_would_and_carries_nothing_out() {
     let (home, dashboard) = (Home::new("dry"), dashboard());
     let (status, out, err) = run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args([
-        "sites",
+        "apps",
         "create",
         "--name",
         "Shop",
@@ -386,20 +395,20 @@ fn a_dry_run_asks_the_api_whether_it_would_and_carries_nothing_out() {
     ]));
     assert_eq!(status, 0, "{err}");
     assert!(out.contains("nothing was done"));
-    assert!(out.contains(&format!("POST {}/api/v1/sites", dashboard.base)));
+    assert!(out.contains(&format!("POST {}/api/v1/apps", dashboard.base)));
     assert!(out.contains("\"name\": \"Shop\"") && out.contains("\"valkey\": true"));
     assert!(out.contains("Needs the permission: project.create"));
     assert!(out.contains("The API checked this and would let it through"));
     assert!(out.contains("pat_…6789") && !out.contains(PAT), "the token is never shown whole");
     // It was asked with the token and the body, at the address that carries nothing out.
     assert_eq!(
-        dashboard.seen("POST", "/api/v1/dry-run/sites"),
+        dashboard.seen("POST", "/api/v1/dry-run/apps"),
         [(format!("Bearer {PAT}"), r#"{"name":"Shop","valkey":true}"#.to_owned())]
     );
 
     // What the API would refuse is said in the API's own words, and is not a success.
     let (status, out, _) = run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args([
-        "sites",
+        "apps",
         "create",
         "--name",
         "taken by the rules",
@@ -408,7 +417,7 @@ fn a_dry_run_asks_the_api_whether_it_would_and_carries_nothing_out() {
     assert_eq!(status, 1);
     assert!(out.contains("would refuse it") && out.contains("project.create") && out.contains("request id req_test"));
     let (status, out, _) = run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args([
-        "sites",
+        "apps",
         "delete",
         "gone",
         "--dry-run",
@@ -419,7 +428,7 @@ fn a_dry_run_asks_the_api_whether_it_would_and_carries_nothing_out() {
 
     // What is known here to be wrong is said without asking.
     let (status, out, _) =
-        run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["sites", "create", "--dry-run", "--json"]));
+        run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["apps", "create", "--dry-run", "--json"]));
     assert_eq!(status, 2);
     let shown: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(shown["problems"], json!(["the API requires --name and it was not given"]));
@@ -427,7 +436,7 @@ fn a_dry_run_asks_the_api_whether_it_would_and_carries_nothing_out() {
 
     // Deleting is checked without being asked "are you sure", since nothing is deleted.
     let (status, out, _) =
-        run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["sites", "delete", "shop", "--dry-run"]));
+        run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["apps", "delete", "shop", "--dry-run"]));
     assert_eq!(status, 0);
     assert!(out.contains("DELETE") && out.contains("would let it through"));
     // A file is not sent to be checked.
@@ -450,7 +459,7 @@ fn a_dry_run_asks_the_api_whether_it_would_and_carries_nothing_out() {
     );
 
     // Nobody signed in: shown, and the API is not asked.
-    let (status, out, _) = run(platform(&home, &dashboard).args(["sites", "create", "--name", "Shop", "--dry-run"]));
+    let (status, out, _) = run(platform(&home, &dashboard).args(["apps", "create", "--name", "Shop", "--dry-run"]));
     assert_eq!(status, 0);
     assert!(out.contains("was not asked, since nobody is signed in"));
 
@@ -467,7 +476,7 @@ fn a_dry_run_against_an_api_that_has_none_does_nothing_and_says_so() {
     let (home, dashboard) = (Home::new("olddry"), dashboard());
     dashboard.state.lock().unwrap().no_dry_run = true;
     let (status, out, err) = run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args([
-        "sites",
+        "apps",
         "create",
         "--name",
         "Shop",
@@ -476,15 +485,15 @@ fn a_dry_run_against_an_api_that_has_none_does_nothing_and_says_so() {
     assert_eq!(status, 0, "{err}");
     assert!(out.contains("cannot check a request without carrying it out"));
     assert!(!out.contains("would let it through") && !out.contains("would refuse"));
-    // The old API found nothing at the address: the site was not made.
-    assert!(dashboard.seen("POST", "/api/v1/sites").is_empty());
+    // The old API found nothing at the address: the app was not made.
+    assert!(dashboard.seen("POST", "/api/v1/apps").is_empty());
 }
 
 #[test]
 fn a_token_in_the_environment_is_sent_and_the_answer_is_shown() {
     let (home, dashboard) = (Home::new("env"), dashboard());
     let (status, out, err) = run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args([
-        "sites",
+        "apps",
         "create",
         "--name",
         "Shop",
@@ -496,24 +505,23 @@ fn a_token_in_the_environment_is_sent_and_the_answer_is_shown() {
         json!({ "received": { "name": "Shop", "valkey": false } })
     );
     assert_eq!(
-        dashboard.seen("POST", "/api/v1/sites"),
+        dashboard.seen("POST", "/api/v1/apps"),
         [(format!("Bearer {PAT}"), r#"{"name":"Shop","valkey":false}"#.to_owned())]
     );
 
     // The same route by its address.
     let (status, out, _) =
-        run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["api", "get", "/api/v1/sites"]));
+        run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["api", "get", "/api/v1/apps"]));
     assert_eq!(status, 0);
     assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), json!([{ "slug": "shop", "name": "Shop" }]));
 
     // What the API says went wrong is what is said, with the request to ask about.
-    let (status, _, err) =
-        run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["sites", "get", "missing"]));
+    let (status, _, err) = run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["apps", "get", "missing"]));
     assert_eq!(status, 1);
     assert!(err.contains("Not found.") && err.contains("request id req_test"));
 
     // Debugging says the request and never the token.
-    let (_, _, err) = run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["sites", "get", "--debug"]));
+    let (_, _, err) = run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["apps", "list", "--debug"]));
     assert!(err.contains("> GET") && err.contains("< 200 OK") && !err.contains("pat_"));
 
     // Nothing kept on disk by any of that.
@@ -548,20 +556,20 @@ fn a_saved_token_is_checked_kept_private_and_sent_only_where_it_was_made_for() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(home.0.join("credentials.json")).unwrap().permissions().mode() & 0o777, 0o600);
     }
-    let (status, out, _) = run(platform(&home, &dashboard).args(["sites", "get", "--json"]));
+    let (status, out, _) = run(platform(&home, &dashboard).args(["apps", "list", "--json"]));
     assert_eq!(status, 0);
     assert!(out.contains("shop"));
     let (_, out, _) = run(platform(&home, &dashboard).args(["auth", "status"]));
     assert!(out.contains("pat_…6789") && out.contains("Acme (acme)") && !out.contains(PAT));
 
     // Pointed at another address, the token kept for this one stays here.
-    let (status, _, err) = run(platform(&home, &dashboard).args(["--api-url", &elsewhere.base, "sites", "get"]));
+    let (status, _, err) = run(platform(&home, &dashboard).args(["--api-url", &elsewhere.base, "apps", "list"]));
     assert_eq!(status, 3, "{err}");
     assert!(elsewhere.state.lock().unwrap().seen.iter().all(|(_, _, authorization, _)| authorization.is_empty()));
 
     let (status, _, _) = run(platform(&home, &dashboard).args(["auth", "logout"]));
     assert_eq!(status, 0);
-    assert_eq!(run(platform(&home, &dashboard).args(["sites", "get"])).0, 3);
+    assert_eq!(run(platform(&home, &dashboard).args(["apps", "list"])).0, 3);
 }
 
 #[test]
@@ -575,7 +583,7 @@ fn signing_in_through_the_browser_works_and_is_renewed_once_however_many_run_at_
     let running: Vec<_> = (0..6)
         .map(|_| {
             platform(&home, &dashboard)
-                .args(["sites", "get", "--json"])
+                .args(["apps", "list", "--json"])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -594,7 +602,7 @@ fn signing_in_through_the_browser_works_and_is_renewed_once_however_many_run_at_
     assert!(state
         .seen
         .iter()
-        .filter(|(_, path, _, _)| path == "/api/v1/sites")
+        .filter(|(_, path, _, _)| path == "/api/v1/apps")
         .all(|(_, _, authorization, _)| *authorization == current));
 }
 
@@ -605,7 +613,7 @@ fn a_sign_in_that_has_ended_says_to_sign_in_again() {
     sign_in(&home, &dashboard);
     // Revoked on the tokens page: the renewal secret no longer works.
     dashboard.state.lock().unwrap().refresh = "ort_gone".to_owned();
-    let (status, _, err) = run(platform(&home, &dashboard).args(["sites", "get"]));
+    let (status, _, err) = run(platform(&home, &dashboard).args(["apps", "list"]));
     assert_eq!(status, 3);
     assert!(err.contains("platform auth login"), "{err}");
 }
@@ -613,15 +621,14 @@ fn a_sign_in_that_has_ended_says_to_sign_in_again() {
 #[test]
 fn deleting_asks_first_and_a_file_is_saved_as_it_came() {
     let (home, dashboard) = (Home::new("delete"), dashboard());
-    let (status, _, err) =
-        run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["sites", "delete", "shop"]));
+    let (status, _, err) = run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["apps", "delete", "shop"]));
     assert_eq!(status, 2);
     assert!(err.contains("--yes"));
-    assert!(dashboard.seen("DELETE", "/api/v1/sites/shop").is_empty(), "nothing was deleted without being told to");
+    assert!(dashboard.seen("DELETE", "/api/v1/apps/shop").is_empty(), "nothing was deleted without being told to");
     let (status, _, _) =
-        run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["sites", "delete", "shop", "--yes"]));
+        run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["apps", "delete", "shop", "--yes"]));
     assert_eq!(status, 0);
-    assert_eq!(dashboard.seen("DELETE", "/api/v1/sites/shop").len(), 1);
+    assert_eq!(dashboard.seen("DELETE", "/api/v1/apps/shop").len(), 1);
 
     let saved = home.0.join("download.bin");
     let (status, _, err) = run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args([
@@ -650,9 +657,7 @@ fn the_doctor_says_what_is_wrong_and_what_is_right() {
 
     let (status, out, _) = run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["doctor"]));
     assert_eq!(status, 0, "{out}");
-    assert!(
-        out.contains("accepted: Acme (acme), 2 permissions, every site") && out.contains("Everything looks right.")
-    );
+    assert!(out.contains("accepted: Acme (acme), 2 permissions, every app") && out.contains("Everything looks right."));
     assert!(!out.contains(PAT));
 
     let (status, out, _) =
@@ -679,7 +684,7 @@ fn the_doctor_says_what_is_wrong_and_what_is_right() {
     let (status, _, err) = run(platform(&home, &dashboard)
         .env("PLATFORM_API_URL", "http://example.com")
         .env("PLATFORM_TOKEN", PAT)
-        .args(["sites", "get"]));
+        .args(["apps", "list"]));
     assert_eq!(status, 2);
     assert!(err.contains("plain HTTP"));
 }
@@ -734,4 +739,21 @@ fn updating_replaces_the_program_only_with_what_the_release_vouches_for() {
     }
     // Nothing of the person's went with any of it.
     assert!(releases.state.lock().unwrap().seen.iter().all(|(_, _, authorization, _)| authorization.is_empty()));
+}
+
+#[test]
+fn app_commands_select_the_right_environment_and_never_guess() {
+    let (home, dashboard) = (Home::new("apps"), dashboard());
+    let call = |args: &[&str]| run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(args));
+    assert_eq!(call(&["apps", "backups", "list", "shop"]).0, 2);
+    assert_eq!(call(&["apps", "backups", "list", "shop", "--env", "prod"]).0, 2);
+    assert_eq!(call(&["apps", "delete", "shop", "--env", "staging", "--yes"]).0, 2);
+    assert!(dashboard.seen("DELETE", "/api/v1/apps/shop").is_empty());
+    for args in [vec!["apps", "backups", "list", "shop", "--env", "staging"], vec!["apps", "staging", "create", "shop"]]
+    {
+        let (status, _, err) = call(&args);
+        assert_eq!(status, 0, "{err}");
+    }
+    assert_eq!(dashboard.seen("GET", "/api/v1/apps/shop/environments/staging/backups").len(), 1);
+    assert_eq!(dashboard.seen("PUT", "/api/v1/apps/shop/environments/staging").len(), 1);
 }

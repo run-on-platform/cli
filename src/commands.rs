@@ -54,7 +54,9 @@ fn flag_of(field: &Field, place: Place, operation: &Operation) -> (String, Strin
     let mut flag = kebab(&field.name);
     let clashes_with_body = place == Place::Query
         && operation.body.as_ref().is_some_and(|fields| fields.iter().any(|other| kebab(&other.name) == flag));
-    if clashes_with_body {
+    if flag == "env" && operation.needs_env() {
+        flag = "field-env".to_owned();
+    } else if clashes_with_body {
         flag = format!("query-{flag}");
     } else if flag.is_empty() || OWN_FLAGS.contains(&flag.as_str()) {
         flag = format!("field-{flag}");
@@ -117,7 +119,7 @@ fn arg_of(field: &Field, flag: &str, id: &str) -> Arg {
 }
 
 fn usage_of(words: &[String], operation: &Operation) -> String {
-    let values: String = operation.path_params.iter().map(|name| format!(" <{name}>")).collect();
+    let values = operation.arguments();
     format!("platform {}{values} [OPTIONS]", words.join(" "))
 }
 
@@ -149,6 +151,15 @@ fn leaf_command(leaf: &Leaf, words: &[String], operations: &[Operation]) -> Comm
         .long_about(long.trim_end().to_owned())
         .override_usage(chosen.iter().map(|operation| usage_of(words, operation)).collect::<Vec<_>>().join("\n       "))
         .visible_aliases(leaf.aliases.clone());
+    if chosen.iter().any(|operation| operation.needs_env()) {
+        command = command.arg(
+            Arg::new("environment-name")
+                .long("env")
+                .required(true)
+                .value_parser(["production", "staging"])
+                .help("Target environment. There is no default."),
+        );
+    }
     if most > 0 {
         let names: Vec<String> = chosen
             .iter()
@@ -386,7 +397,13 @@ pub fn request(
         .path
         .split('/')
         .filter(|part| !part.is_empty())
-        .map(|part| if part.starts_with('{') { values.next().unwrap_or_default() } else { part.to_owned() })
+        .map(|part| match part {
+            "{environment}" if operation.needs_env() => {
+                matches.get_one::<String>("environment-name").expect("required by clap").clone()
+            }
+            _ if part.starts_with('{') => values.next().unwrap_or_default(),
+            _ => part.to_owned(),
+        })
         .collect();
 
     let collect = |field: &Field, place: Place| -> Result<Option<Value>> {
@@ -464,7 +481,7 @@ pub fn request(
         .map_err(|_| anyhow!("the API's description names a method this program does not know"))?;
     Ok(Request {
         prepared: Prepared { method, url: api.route(&segments, &query)?, body },
-        permission: operation.permission().map(str::to_owned),
+        permission: operation.permission(),
         problems,
         shown_body,
         upload_bytes,
@@ -693,19 +710,25 @@ mod tests {
 
     fn document() -> Value {
         json!({ "paths": {
-            "/sites": {
-                "get": { "tags": ["Sites"], "summary": "The sites", "description": "Needs the permission `environment.read`.", "parameters": [{ "name": "page", "in": "query", "schema": { "type": "string" } }] },
-                "post": { "tags": ["Sites"], "summary": "Create a site", "description": "Needs the permission `project.create`.", "parameters": [], "requestBody": { "content": { "application/json": { "schema": {
+            "/apps": {
+                "get": { "tags": ["Apps"], "summary": "The apps", "description": "Needs the permission `environment.read`.", "parameters": [{ "name": "page", "in": "query", "schema": { "type": "string" } }] },
+                "post": { "tags": ["Apps"], "summary": "Create an app", "x-permissions": ["project.create"], "description": "Needs the permission `project.create`.", "parameters": [], "requestBody": { "content": { "application/json": { "schema": {
                     "type": "object", "properties": {
                         "name": { "type": "string" }, "regionId": { "type": "string" }, "valkey": { "type": "boolean" }, "replicas": { "type": "integer" },
                         "tags": { "type": "array", "items": { "type": "string" } }, "env": { "type": "object" }, "limit": { "anyOf": [{ "type": "integer" }, { "type": "null" }] },
                         "json": { "type": "string" }
                     }, "required": ["name", "regionId"] } } } } }
             },
-            "/sites/{site}": {
-                "get": { "tags": ["Sites"], "summary": "One site", "description": "", "parameters": [] },
-                "delete": { "tags": ["Sites"], "summary": "Delete a site", "description": "", "parameters": [] }
+            "/apps/{appId}": {
+                "get": { "tags": ["Apps"], "summary": "One app", "description": "", "parameters": [] },
+                "delete": { "tags": ["Apps"], "summary": "Delete an app", "description": "", "parameters": [] }
             },
+            "/apps/{appId}/environments": { "get": {} },
+            "/apps/{appId}/environments/{environment}": { "get": {}, "delete": {} },
+            "/apps/{appId}/environments/{environment}/backups": { "get": {}, "post": {} },
+            "/apps/{appId}/environments/{environment}/backups/{backupId}/restore": { "post": {} },
+            "/apps/{appId}/environments/staging": { "put": {} },
+            "/apps/{appId}/environments/staging/wake": { "post": {} },
             "/sandboxes/{sandbox}/files": { "put": { "tags": ["Sandboxes"], "summary": "Write a file", "description": "", "parameters": [{ "name": "path", "in": "query", "schema": { "type": "string" } }] } }
         } })
     }
@@ -736,6 +759,25 @@ mod tests {
     }
 
     #[test]
+    fn apps_have_one_id_and_an_explicit_target_for_environment_work() {
+        for (args, path) in [
+            (vec!["apps", "backups", "list", "shop", "--env", "staging"], "staging/backups"),
+            (
+                vec!["apps", "backups", "restore", "shop", "bak_1", "--env", "production"],
+                "production/backups/bak_1/restore",
+            ),
+            (vec!["apps", "environments", "get", "shop", "--env", "staging"], "staging"),
+            (vec!["apps", "staging", "create", "shop"], "staging"),
+            (vec!["apps", "staging", "wake", "shop"], "staging/wake"),
+        ] {
+            assert_eq!(build(&args).unwrap().prepared.url.path(), format!("/api/v1/apps/shop/environments/{path}"));
+        }
+        assert!(build(&["apps", "backups", "create", "shop"]).is_err());
+        assert!(build(&["apps", "backups", "create", "shop", "--env", "other"]).is_err());
+        assert!(build(&["apps", "staging", "wake", "shop", "--env", "production"]).is_err());
+    }
+
+    #[test]
     fn names_become_flags() {
         assert_eq!(kebab("regionId"), "region-id");
         assert_eq!(kebab("timeout_seconds"), "timeout-seconds");
@@ -747,7 +789,7 @@ mod tests {
     #[test]
     fn flags_become_the_body_each_as_its_own_kind() {
         let made = build(&[
-            "sites",
+            "apps",
             "create",
             "--name",
             "Shop",
@@ -769,7 +811,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(made.prepared.method, Method::POST);
-        assert_eq!(made.prepared.url.as_str(), "https://app.example.com/api/v1/sites");
+        assert_eq!(made.prepared.url.as_str(), "https://app.example.com/api/v1/apps");
         assert_eq!(
             body(&made),
             json!({ "name": "Shop", "regionId": "syd", "valkey": true, "replicas": 2, "tags": ["a", "b,c"], "env": { "A": "1", "B": "x=y" }, "limit": null })
@@ -777,7 +819,7 @@ mod tests {
         assert_eq!(made.permission.as_deref(), Some("project.create"));
         assert!(made.problems.is_empty());
         assert_eq!(
-            body(&build(&["sites", "create", "--name", "x", "--region-id", "y", "--valkey=false"]).unwrap())["valkey"],
+            body(&build(&["apps", "create", "--name", "x", "--region-id", "y", "--valkey=false"]).unwrap())["valkey"],
             json!(false)
         );
     }
@@ -785,7 +827,7 @@ mod tests {
     #[test]
     fn a_whole_body_can_be_given_and_flags_are_set_over_it() {
         let made = build(&[
-            "sites",
+            "apps",
             "create",
             "--input",
             r#"{"name":"From input","regionId":"syd","extra":[1]}"#,
@@ -794,38 +836,38 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(body(&made), json!({ "name": "From flag", "regionId": "syd", "extra": [1] }));
-        assert!(build(&["sites", "create", "--input", "[1]"]).is_err());
-        assert!(build(&["sites", "create", "--input", "{nope"]).is_err());
+        assert!(build(&["apps", "create", "--input", "[1]"]).is_err());
+        assert!(build(&["apps", "create", "--input", "{nope"]).is_err());
     }
 
     #[test]
     fn what_is_required_and_missing_is_a_problem_a_dry_run_can_name() {
-        let made = build(&["sites", "create", "--name", "Shop"]).unwrap();
+        let made = build(&["apps", "create", "--name", "Shop"]).unwrap();
         assert_eq!(made.problems, ["the API requires --region-id and it was not given"]);
     }
 
     #[test]
     fn a_value_of_the_wrong_kind_is_refused_here() {
-        assert!(build(&["sites", "create", "--replicas", "two"]).is_err());
-        assert!(build(&["sites", "create", "--valkey=maybe"]).is_err());
+        assert!(build(&["apps", "create", "--replicas", "two"]).is_err());
+        assert!(build(&["apps", "create", "--valkey=maybe"]).is_err());
     }
 
     #[test]
-    fn the_number_of_values_picks_the_route() {
-        let list = build(&["sites", "get", "--page", "2"]).unwrap();
-        assert_eq!(list.prepared.url.as_str(), "https://app.example.com/api/v1/sites?page=2");
+    fn lists_and_individual_apps_have_distinct_arguments() {
+        let list = build(&["apps", "list", "--page", "2"]).unwrap();
+        assert_eq!(list.prepared.url.as_str(), "https://app.example.com/api/v1/apps?page=2");
         assert!(matches!(list.prepared.body, Body::None));
-        let item = build(&["sites", "list", "my shop"]).unwrap();
-        assert_eq!(item.prepared.url.as_str(), "https://app.example.com/api/v1/sites/my%20shop");
-        // A flag of the list's is not taken for one site.
-        assert!(build(&["sites", "get", "shop", "--page", "2"]).is_err());
-        assert!(build(&["sites", "get", "a", "b"]).is_err());
-        assert!(build(&["sites", "delete"]).is_err());
+        let item = build(&["apps", "get", "my shop"]).unwrap();
+        assert_eq!(item.prepared.url.as_str(), "https://app.example.com/api/v1/apps/my%20shop");
+        // A flag of the list's is not taken for one app.
+        assert!(build(&["apps", "get", "shop", "--page", "2"]).is_err());
+        assert!(build(&["apps", "get", "a", "b"]).is_err());
+        assert!(build(&["apps", "delete"]).is_err());
     }
 
     #[test]
     fn a_field_named_like_one_of_this_programs_flags_is_still_reachable() {
-        let made = build(&["sites", "create", "--name", "x", "--region-id", "y", "--field-json", "v"]).unwrap();
+        let made = build(&["apps", "create", "--name", "x", "--region-id", "y", "--field-json", "v"]).unwrap();
         assert_eq!(body(&made)["json"], json!("v"));
     }
 
@@ -834,7 +876,7 @@ mod tests {
         let made = build(&["sandboxes", "files", "sb_1", "--path", "/tmp/a b"]).unwrap();
         assert!(matches!(made.prepared.body, Body::None));
         assert_eq!(made.prepared.url.query(), Some("path=%2Ftmp%2Fa+b"));
-        assert!(build(&["sites", "create", "--upload", "/nonexistent"]).is_err(), "a JSON route does not take a file");
+        assert!(build(&["apps", "create", "--upload", "/nonexistent"]).is_err(), "a JSON route does not take a file");
     }
 
     #[test]

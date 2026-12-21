@@ -239,19 +239,19 @@ mod tests {
     #[test]
     fn a_value_in_a_path_is_one_part_of_it_and_nothing_more() {
         let api = Api::new("https://app.example.com", false).unwrap();
-        let url = api.route(&["sites".into(), "a/b?c#d".into()], &[("path".into(), "/home/user/a b".into())]).unwrap();
-        assert_eq!(url.as_str(), "https://app.example.com/api/v1/sites/a%2Fb%3Fc%23d?path=%2Fhome%2Fuser%2Fa+b");
-        assert!(api.route(&["sites".into(), "..".into()], &[]).is_err());
-        assert!(api.route(&["sites".into(), String::new()], &[]).is_err());
+        let url = api.route(&["apps".into(), "a/b?c#d".into()], &[("path".into(), "/home/user/a b".into())]).unwrap();
+        assert_eq!(url.as_str(), "https://app.example.com/api/v1/apps/a%2Fb%3Fc%23d?path=%2Fhome%2Fuser%2Fa+b");
+        assert!(api.route(&["apps".into(), "..".into()], &[]).is_err());
+        assert!(api.route(&["apps".into(), String::new()], &[]).is_err());
     }
 
     #[test]
     fn a_dry_run_is_asked_at_the_same_route_with_one_part_before_it() {
         let api = Api::new("https://app.example.com", false).unwrap();
-        let url = api.route(&["sites".into(), "a/b c".into()], &[("path".into(), "/x y".into())]).unwrap();
+        let url = api.route(&["apps".into(), "a/b c".into()], &[("path".into(), "/x y".into())]).unwrap();
         assert_eq!(
             api.dry_run_of(&url).unwrap().as_str(),
-            "https://app.example.com/api/v1/dry-run/sites/a%2Fb%20c?path=%2Fx+y"
+            "https://app.example.com/api/v1/dry-run/apps/a%2Fb%20c?path=%2Fx+y"
         );
         assert!(api.dry_run_of(&Url::parse("https://app.example.com/oauth/token").unwrap()).is_err());
     }

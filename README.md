@@ -1,6 +1,6 @@
 # platform
 
-The platform's API from a terminal: sites, apps, backups, DNS, firewall rules, sandboxes and everything else the dashboard can do, from your shell or your pipeline.
+Manage apps, backups, deployments, DNS, firewall rules and sandboxes from your terminal or pipeline.
 
 It is a client of the API like any other. It talks to `/api/v1` with a token and to nothing else, and what it may do is decided there.
 
@@ -62,24 +62,26 @@ platform auth token     # with an API token from the dashboard's API tokens page
 
 The program holds no list of what the API can do. Each run it reads the API's own description and makes its commands from it, so a route added to the API is a command the same day, with nothing to upgrade. `platform operations` lists every command beside its route, and `platform <command> --help` shows what it does and takes.
 
-A command can be worked out from a route's address:
-
-1. Its words are the fixed parts of the path: `/apps/{app}/dns/zones` is `apps dns zones`.
-2. Where those words have one route and nothing beneath them, they are the command: `POST /apps/{app}/restart` is `platform apps restart <app>`.
-3. Otherwise a last word says what is done: `get` (GET; also `list` and `show`), `create` (POST), `set` (PUT), `update` (PATCH), `delete` (DELETE).
-4. The values in the path follow, in order. `platform sites get` lists the sites and `platform sites get <site>` is one of them.
+Use an app ID or slug from `platform apps list`. Choose an environment explicitly with `--env production` or `--env staging` when a command acts on one environment. Commands for staging itself already identify their target. Creating staging starts a fresh installation. Running it again leaves existing staging data in place.
 
 ```sh
-platform sites get
-platform apps backups create env_123 --note "before the upgrade"
-platform apps firewall rules create env_123 --description "Block probes" --expression 'http.request.uri.path contains "/wp-login.php"' --action block
+platform apps list
+platform apps get shop
+platform apps staging create shop
+platform apps staging wake shop
+platform apps backups list shop --env production
+platform apps backups create shop --env production --note "before the upgrade"
+platform apps deployments list shop --env staging
+platform apps copies create shop --source production --destination staging --dry-run
 platform sandboxes exec sb_123 --command "ls -la" --stream
 platform sandboxes files get sb_123 --path report.csv --out report.csv
 ```
 
+A copy overwrites files and the database at the destination. Preview it first. `platform apps delete shop` deletes the whole app. To remove staging alone use `platform apps environments delete shop --env staging`.
+
 A body's fields are flags (`regionId` is `--region-id`): `--flag` or `--flag=false` for true and false, a flag given once for each item of a list, `key=value` for named values. `--input` gives the whole body as JSON (written out, `@file`, or `-` for standard input) with flags set over it, `--upload` sends a file, and `--out` writes an answer to a file.
 
-`platform api <METHOD> <PATH>` asks a route by its address. A script that must never change should use it: a route that is alone under its words (rule 2) takes a last word (rule 3) if the API later adds another beside it.
+`platform api <METHOD> <PATH>` asks a route by its address. Use it in scripts that need to call a specific API path directly.
 
 An answer is laid out for reading on a terminal: names as words, sizes, times and lengths of time in the units a person reads, measurements over time as a line each, and an identifier always whole. Where a table is wider than the terminal, whole fields are left out and named beneath, rather than every cell cut short. It is the API's JSON when piped or with `--json`, which always has everything; `--table` lays it out when piped too. A command that deletes asks first on a terminal, and elsewhere needs `--yes`.
 
@@ -88,12 +90,12 @@ An answer is laid out for reading on a terminal: names as words, sizes, times an
 Add `--dry-run` to any command to see what it would send and have the API check it, without anything being done:
 
 ```
-$ platform sites delete my-site --dry-run
+$ platform apps delete shop --dry-run
 Dry run: nothing was done, and nothing has changed.
 
-DELETE https://app.runonplatform.com/api/v1/sites/my-site
+DELETE https://app.runonplatform.com/api/v1/apps/shop
 Authorization: Bearer pat_…x7Qd (from profile "default")
-Needs the permission: project.delete
+Needs the permission: project.delete, environment.delete
 
 The API checked this and would let it through: the token, what it reaches, the permission and the fields are all in order.
 ```

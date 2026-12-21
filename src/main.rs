@@ -74,7 +74,7 @@ fn own_commands() -> Command {
         .version(env!("CARGO_PKG_VERSION"))
         .about("The platform's API from a terminal")
         .long_about(
-            "The platform's API from a terminal.\n\nEvery command but auth, doctor, api, operations and update is read from the API itself each time, so the list is always what the API can do today. A command is the fixed words of a route's address, then what is done (get, create, set, update, delete), then the values in the address: `GET /apps/{app}/backups` is `platform apps backups get <app>`. `platform operations` lists every one beside its route.\n\nSign in with `platform auth login` (through the browser) or `platform auth token` (an API token), or set PLATFORM_TOKEN.",
+            "The platform's API from a terminal.\n\nEvery command but auth, doctor, api, operations and update is read from the API itself each time, so the list is always what the API can do today. A command is the fixed words of a route's address, then what is done (get, create, set, update, delete), then the values in the address: `GET /apps/{appId}/environments/{environment}/backups` is `platform apps backups list shop --env production`. `platform operations` lists every one beside its route.\n\nSign in with `platform auth login` (through the browser) or `platform auth token` (an API token), or set PLATFORM_TOKEN.",
         )
         .subcommand_required(true)
         .arg_required_else_help(true)
@@ -113,9 +113,9 @@ fn own_commands() -> Command {
         .subcommand(
             Command::new("api")
                 .about("Ask a route of the API by its address")
-                .long_about("Ask a route of the API by its address, whether or not this program knows of it.\n\n  platform api GET /sites\n  platform api POST /apps/env_123/backups --input '{\"note\":\"before upgrade\"}'\n\nA script that must not change when a command's name does can use this.")
+                .long_about("Ask a route of the API by its address, whether or not this program knows of it.\n\n  platform api GET /apps\n  platform api POST /apps/shop/environments/production/backups --input '{\"note\":\"before upgrade\"}'\n\nA script that must not change when a command's name does can use this.")
                 .arg(Arg::new("method").required(true).value_name("METHOD").help("GET, POST, PUT, PATCH or DELETE"))
-                .arg(Arg::new("path").required(true).value_name("PATH").help("The route under /api/v1, such as /sites/my-site"))
+                .arg(Arg::new("path").required(true).value_name("PATH").help("The route under /api/v1, such as /apps/shop"))
                 .arg(Arg::new("query").long("query").short('q').action(ArgAction::Append).value_name("NAME=VALUE").help("A query parameter; give it once for each"))
                 .arg(Arg::new("input").long("input").value_name("JSON|@FILE|-").help("The request body as JSON: written out, from a file (@body.json) or from standard input (-)"))
                 .arg(Arg::new("upload").long("upload").value_name("FILE|-").conflicts_with("input").help("Send a file's bytes as the request body"))
@@ -178,7 +178,7 @@ fn list_operations(root: &tree::Group, operations: &[Operation], words: &[String
     for (path, indexes) in &lines {
         for &index in indexes {
             let operation = &operations[index];
-            let values: String = operation.path_params.iter().map(|name| format!(" <{name}>")).collect();
+            let values = operation.arguments();
             rows.push((format!("platform {}{values}", path.join(" ")), operation));
         }
     }
@@ -188,7 +188,7 @@ fn list_operations(root: &tree::Group, operations: &[Operation], words: &[String
     });
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     if json {
-        let shown: Vec<serde_json::Value> = rows.iter().map(|(command, operation)| serde_json::json!({ "command": command, "method": operation.method, "path": operation.path, "group": operation.tag, "summary": operation.summary, "permission": operation.permission() })).collect();
+        let shown: Vec<serde_json::Value> = rows.iter().map(|(command, operation)| serde_json::json!({ "command": command, "method": operation.method, "path": operation.path, "group": operation.tag, "summary": operation.summary, "permissions": operation.permissions })).collect();
         println!("{}", serde_json::to_string_pretty(&shown).unwrap_or_default());
         return;
     }
@@ -213,7 +213,7 @@ fn raw_request(api: &Api, matches: &ArgMatches) -> Result<commands::Request> {
     let path = matches.get_one::<String>("path").cloned().unwrap_or_default();
     if !path.starts_with('/') || path.contains('?') || path.contains('#') {
         return Err(Failure::Usage(
-            "the path is a route under /api/v1, such as /sites; give query parameters with --query name=value"
+            "the path is a route under /api/v1, such as /apps; give query parameters with --query name=value"
                 .to_owned(),
         )
         .into());
