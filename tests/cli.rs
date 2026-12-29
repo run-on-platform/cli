@@ -187,6 +187,12 @@ fn handle(mut stream: TcpStream, base: &str, state: &Mutex<State>) {
                     json!({ "error": { "code": "unauthenticated", "message": "This API token is not valid.", "requestId": "req_test" } }),
                 );
             }
+            if method == "POST" && api.contains("/deployment-uploads/dpl_test/") {
+                if headers.get("content-type").map(String::as_str) != Some("application/json") || !body.is_empty() {
+                    return answer(&mut stream, "403 Forbidden", "text/plain", b"Expected an empty JSON request");
+                }
+                return json_answer(&mut stream, "200 OK", json!({"data": {"id":"dpl_test"}}));
+            }
             // A dry run: checked as the request would be, marked as one, and nothing done.
             if let Some(route) = api.strip_prefix("/api/v1/dry-run").filter(|_| !state.no_dry_run) {
                 let marked = |stream: &mut TcpStream, status: &str, value: Value| {
@@ -777,4 +783,15 @@ fn local_deploy_preview_never_reserves_or_uploads() {
     assert_eq!(preview["files"], json!(["index.php"]));
     assert_eq!(preview["originalBytes"], 5);
     assert!(dashboard.seen("POST", "/apps/shop/environments/staging/deployment-uploads").is_empty());
+}
+
+#[test]
+fn bodyless_deployment_actions_send_the_api_content_type() {
+    let (home, dashboard) = (Home::new("empty-json"), dashboard());
+    for action in ["signature", "submit"] {
+        let path = format!("/api/v1/apps/shop/environments/staging/deployment-uploads/dpl_test/{action}");
+        let (status, _, err) = run(platform(&home, &dashboard).env("PLATFORM_TOKEN", PAT).args(["api", "post", &path]));
+        assert_eq!(status, 0, "{err}");
+        assert_eq!(dashboard.seen("POST", &path).len(), 1);
+    }
 }

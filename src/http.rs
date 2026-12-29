@@ -192,6 +192,11 @@ impl Api {
             request = request.bearer_auth(secret);
         }
         request = match &prepared.body {
+            // The dashboard treats a mutation without a content type as a browser form.
+            // Keep bodyless actions (including upload signature and submit) empty.
+            Body::None if !matches!(prepared.method, Method::GET | Method::HEAD | Method::OPTIONS) => {
+                request.header("content-type", "application/json")
+            }
             Body::None => request,
             Body::Json(bytes) => request.header("content-type", "application/json").body(bytes.clone()),
             Body::Raw(bytes) => request.header("content-type", "application/octet-stream").body(bytes.clone()),
