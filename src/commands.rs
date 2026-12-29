@@ -592,7 +592,7 @@ pub fn dry_run(
 /// Sends a request as whoever is signed in. A browser sign-in's secret may
 /// have been replaced by another run since it was read: where the API
 /// refuses it, the one that is there now is tried once.
-fn send_as(
+pub(crate) fn send_as(
     settings: &Settings,
     api: &Api,
     prepared: &Prepared,

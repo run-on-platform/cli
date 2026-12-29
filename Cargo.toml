@@ -1,6 +1,6 @@
 [package]
 name = "platform-cli"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 # The credentials file is locked with `File::lock`, which the standard
 # library has from 1.89.
@@ -35,6 +35,10 @@ self-replace = "1"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ignore = "0.4"
+tar = "0.4.46"
+tempfile = "3"
+zstd = "0.13"
 sha2 = "0.10"
 # How wide the terminal is, so a table can be made to fit it.
 terminal_size = "0.4"

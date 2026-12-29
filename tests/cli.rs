@@ -757,3 +757,24 @@ fn app_commands_select_the_right_environment_and_never_guess() {
     assert_eq!(dashboard.seen("GET", "/api/v1/apps/shop/environments/staging/backups").len(), 1);
     assert_eq!(dashboard.seen("PUT", "/api/v1/apps/shop/environments/staging").len(), 1);
 }
+
+#[test]
+fn local_deploy_preview_never_reserves_or_uploads() {
+    let (home, dashboard) = (Home::new("local-preview"), dashboard());
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.php"), "hello").unwrap();
+    std::fs::write(dir.path().join(".env"), "private").unwrap();
+    let (code, out, err) = run(platform(&home, &dashboard).current_dir(dir.path()).args([
+        "apps",
+        "deploy",
+        "shop",
+        "--env",
+        "staging",
+        "--dry-run",
+    ]));
+    assert_eq!(code, 0, "{err}");
+    let preview: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(preview["files"], json!(["index.php"]));
+    assert_eq!(preview["originalBytes"], 5);
+    assert!(dashboard.seen("POST", "/apps/shop/environments/staging/deployment-uploads").is_empty());
+}

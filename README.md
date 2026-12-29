@@ -2,7 +2,7 @@
 
 Manage apps, backups, deployments, DNS, firewall rules and sandboxes from your terminal or pipeline.
 
-It is a client of the API like any other. It talks to `/api/v1` with a token and to nothing else, and what it may do is decided there.
+The CLI sends credentials only to the platform API. Local deployments upload the source archive directly to private storage over HTTPS using a temporary signed URL.
 
 ## Install
 
@@ -58,6 +58,22 @@ platform auth token     # with an API token from the dashboard's API tokens page
 
 `platform auth status` says who you are signed in as and `platform auth logout` forgets it on this machine (the token itself is revoked on the tokens page). `--profile` keeps several sign-ins apart, since a token is for one organization.
 
+## Deploy a local project
+
+From the app directory, preview the files, then deploy to an existing environment. Use the app ID or slug from `platform apps list`.
+
+```sh
+platform apps deploy shop --env staging --dry-run
+platform apps deploy shop --env staging
+platform apps deploy shop --env production --no-wait
+```
+
+`platform apps link shop --env staging` remembers the app ID and environment for this directory, profile and API in the CLI configuration directory. After linking, run `platform apps deploy` or override the saved environment for a single run with `--env production`. Without a link or arguments, a terminal prompts for both values and saves them. For CI, pass both explicitly and set `PLATFORM_TOKEN`.
+
+The local deploy dry run produces a file list, sizes and digest without requesting an upload. Add project-specific exclusions to `.platformignore` using Git ignore syntax. The CLI also reads `.gitignore` and skips symlinks, Git metadata, common secret files including `.env*`, dependency directories such as `node_modules` and common build caches. Review the list before sending source. Only regular files that fit ustar paths are supported. Limits are 50,000 files, 1 GiB unpacked and 250 MiB compressed.
+
+Node apps (including frameworks and EmDash) and custom PHP apps use their current install and build commands from the archive root. Uploading leaves Git settings unchanged. The token needs deploy management access and read access for status and logs. By default the CLI follows the deployment and exits unsuccessfully on failure or cancellation. With `--no-wait`, it returns the queued deployment immediately after upload. To rebuild an earlier retained upload, use `platform apps deployments redeploy shop DEPLOYMENT_ID --env staging`.
+
 ## Commands
 
 The program holds no list of what the API can do. Each run it reads the API's own description and makes its commands from it, so a route added to the API is a command the same day, with nothing to upgrade. `platform operations` lists every command beside its route, and `platform <command> --help` shows what it does and takes.
@@ -87,7 +103,7 @@ An answer is laid out for reading on a terminal: names as words, sizes, times an
 
 ## `--dry-run`
 
-Add `--dry-run` to any command to see what it would send and have the API check it, without anything being done:
+For API commands, add `--dry-run` to see what it would send and have the API check it, without anything being done:
 
 ```
 $ platform apps delete shop --dry-run

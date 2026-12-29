@@ -3,12 +3,13 @@
 //! This program holds no list of what the API can do. Its commands are made
 //! each run from the description the API gives of itself, so whatever the
 //! dashboard can do through the API this can do, on the day it is added. It
-//! talks to the API and to nothing else, with a token like any other client:
+//! sends tokens only to the API. Local deployments PUT files to signed storage URLs:
 //! what it may do is decided there.
 
 mod auth;
 mod commands;
 mod config;
+mod deploy;
 mod doctor;
 mod http;
 mod json;
@@ -74,7 +75,7 @@ fn own_commands() -> Command {
         .version(env!("CARGO_PKG_VERSION"))
         .about("The platform's API from a terminal")
         .long_about(
-            "The platform's API from a terminal.\n\nEvery command but auth, doctor, api, operations and update is read from the API itself each time, so the list is always what the API can do today. A command is the fixed words of a route's address, then what is done (get, create, set, update, delete), then the values in the address: `GET /apps/{appId}/environments/{environment}/backups` is `platform apps backups list shop --env production`. `platform operations` lists every one beside its route.\n\nSign in with `platform auth login` (through the browser) or `platform auth token` (an API token), or set PLATFORM_TOKEN.",
+            "The platform's API from a terminal.\n\nMost commands come from the API. To upload the current directory use `platform apps deploy APP --env staging`. A command is the fixed words of a route's address, then what is done (get, create, set, update, delete), then the values in the address: `GET /apps/{appId}/environments/{environment}/backups` is `platform apps backups list shop --env production`. `platform operations` lists every one beside its route.\n\nSign in with `platform auth login` (through the browser) or `platform auth token` (an API token), or set PLATFORM_TOKEN.",
         )
         .subcommand_required(true)
         .arg_required_else_help(true)
@@ -265,7 +266,8 @@ fn run() -> Result<()> {
     // Signing in and finding out what is wrong must work when the API's
     // description cannot be had, so they do not wait on it.
     let first = arguments.iter().skip(1).find(|argument| !argument.starts_with('-')).map(String::as_str);
-    let needs_api = !matches!(first, Some("auth" | "doctor" | "api" | "update"));
+    let local = arguments.windows(2).any(|pair| pair[0] == "apps" && matches!(pair[1].as_str(), "deploy" | "link"));
+    let needs_api = !local && !matches!(first, Some("auth" | "doctor" | "api" | "update"));
 
     let mut loaded = if needs_api { Some(spec::load(&settings, &api, refresh)) } else { None };
     loop {
@@ -281,6 +283,10 @@ fn run() -> Result<()> {
             }
             planned = Some(root);
         }
+        if command.find_subcommand("apps").is_none() {
+            command = command.subcommand(Command::new("apps").subcommand_required(true));
+        }
+        command = command.mut_subcommand("apps", deploy::commands);
         let matches = match command.try_get_matches_from(&arguments) {
             Ok(matches) => matches,
             Err(error) => {
@@ -314,6 +320,7 @@ fn run() -> Result<()> {
         let (words, last) = words_of(&matches);
         let named: Vec<&str> = words.iter().map(String::as_str).collect();
         return match named.as_slice() {
+            ["apps", "deploy" | "link"] => deploy::run(&settings, &api, last, &globals, named[1] == "link"),
             ["auth", "login"] => auth::login(&settings, &api, last.get_flag("no-browser")),
             ["auth", "token"] => auth::save_token(&settings, &api),
             ["auth", "logout"] => auth::logout(&settings),
