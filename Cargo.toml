@@ -16,6 +16,7 @@ name = "platform"
 path = "src/main.rs"
 
 [dependencies]
+age = { version = "0.13", default-features = false }
 anyhow = "1"
 base64 = "0.22"
 # The commands are not known when this is compiled (they are read from the

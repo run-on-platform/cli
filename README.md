@@ -2,7 +2,7 @@
 
 Manage apps, backups, deployments, DNS, firewall rules and sandboxes from your terminal or pipeline.
 
-The CLI sends credentials only to the platform API. Local deployments upload the source archive directly to private storage over HTTPS using a temporary signed URL.
+The CLI sends credentials only to the platform API. Local deployments encrypt the source archive with age and upload it directly to private storage over HTTPS using a temporary signed URL.
 
 ## Install
 
@@ -70,7 +70,7 @@ platform apps deploy shop --env production --no-wait
 
 `platform apps link shop --env staging` remembers the app ID and environment for this directory, profile and API in the CLI configuration directory. After linking, run `platform apps deploy` or override the saved environment for a single run with `--env production`. Without a link or arguments, a terminal prompts for both values and saves them. For CI, pass both explicitly and set `PLATFORM_TOKEN`.
 
-The local deploy dry run produces a file list, sizes and digest without requesting an upload. Add project-specific exclusions to `.platformignore` using Git ignore syntax. The CLI also reads `.gitignore` and skips symlinks, Git metadata, common secret files including `.env*`, dependency directories such as `node_modules` and common build caches. Review the list before sending source. Only regular files that fit ustar paths are supported. Limits are 50,000 files, 1 GiB unpacked and 250 MiB compressed.
+The local deploy dry run produces a file list, sizes and digest without requesting an upload. Add project-specific exclusions to `.platformignore` using Git ignore syntax. The CLI also reads `.gitignore` and skips symlinks, Git metadata, common secret files including `.env*`, dependency directories such as `node_modules` and common build caches. Review the list before sending source. Only regular files that fit ustar paths are supported. Limits are 50,000 files, 1 GiB unpacked and 250 MiB compressed including encryption overhead. The preview measures the compressed archive before encryption.
 
 Node apps (including frameworks and EmDash) and custom PHP apps use their current install and build commands from the archive root. Uploading leaves Git settings unchanged. The token needs deploy management access and read access for status and logs. By default the CLI follows the deployment and exits unsuccessfully on failure or cancellation. With `--no-wait`, it returns the queued deployment immediately after upload. To rebuild an earlier retained upload, use `platform apps deployments redeploy shop DEPLOYMENT_ID --env staging`.
 

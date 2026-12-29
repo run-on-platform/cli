@@ -127,7 +127,18 @@ fn pack(root: &Path) -> Result<Archive> {
         files.push(path.to_owned());
     }
     ensure!(!files.is_empty(), "no files to upload");
-    let mut file = tar.into_inner()?.finish()?;
+    measure(tar.into_inner()?.finish()?, files, original)
+}
+
+fn encrypt(mut archive: Archive, recipient: &str) -> Result<Archive> {
+    let public: age::pq::Recipient = recipient.parse().map_err(|_| anyhow!("invalid deployment recipient"))?;
+    let encryptor = age::Encryptor::with_recipients(std::iter::once(&public as &dyn age::Recipient))?;
+    let mut output = encryptor.wrap_output(tempfile::tempfile()?)?;
+    io::copy(&mut archive.file, &mut output)?;
+    measure(output.finish()?, archive.files, archive.original)
+}
+
+fn measure(mut file: File, files: Vec<String>, original: u64) -> Result<Archive> {
     let bytes = file.metadata()?.len();
     ensure!(bytes <= 262144000, "compressed source exceeds 250 MiB. Exclude files in .platformignore");
     file.rewind()?;
@@ -239,6 +250,8 @@ pub fn run(settings: &Settings, api: &Api, args: &ArgMatches, globals: &Globals,
     let source = pack(&root)?;
     eprintln!("Deploying {} files ({} bytes) to {app} / {env}", source.files.len(), source.bytes);
     let base = ["apps", &app, "environments", &env, "deployment-uploads"];
+    let key = call(settings, api, Method::GET, &base, None)?;
+    let source = encrypt(source, key["recipient"].as_str().context("missing deployment recipient")?)?;
     let reservation =
         call(settings, api, Method::POST, &base, Some(json!({"bytes":source.bytes,"sha256":source.digest})))?;
     let id = reservation["id"].as_str().context("missing upload ID")?;
@@ -328,6 +341,22 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(paths, [Path::new(".gitignore"), Path::new("src/index.ts")]);
         assert!(!tar.windows(7).any(|w| w == b"private"));
+    }
+
+    #[test]
+    fn upload_contains_only_encrypted_source() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("index.js"), b"ok").unwrap();
+        let key = age::pq::Identity::generate();
+        let archive = pack(dir.path()).unwrap();
+        let digest = archive.digest.clone();
+        let mut upload = encrypt(archive, &key.to_public().to_string()).unwrap();
+        let mut wire = vec![];
+        upload.file.read_to_end(&mut wire).unwrap();
+        assert_eq!(wire.len() as u64, upload.bytes);
+        assert_eq!(format!("{:x}", Sha256::digest(&wire)), upload.digest);
+        assert_eq!(format!("{:x}", Sha256::digest(age::decrypt(&key, &wire).unwrap())), digest);
+        assert!(encrypt(pack(dir.path()).unwrap(), "invalid").is_err());
     }
 
     #[test]
